@@ -1,5 +1,5 @@
 ---
-title: "30分かかるバッチ、データ処理はたった数秒だった。Databricks Auto Loaderの遅延を追いかけた話"
+title: "30分かかるバッチ、実はデータ処理はたった数秒だった件：Databricks Auto Loaderの裏側を調べてみた"
 emoji: "🐌"
 type: "tech"
 topics: ["Databricks", "DeltaLake", "Spark", "AWS", "データエンジニアリング"]
