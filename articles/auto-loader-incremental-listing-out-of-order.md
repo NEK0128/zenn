@@ -31,7 +31,7 @@ publication_name: "ivry"
 
 # Auto Loaderとパイプラインについて
 
-Auto LoaderはDatabricksの機能の一つで、新しいファイルがクラウドストレージに到着するとストリーミング処理できる機能です。弊社ではAWSのS3を利用しており、そこにファイルがおかれると1時間に一度のマイクロバッチが動き、前回の続きからデータを読むことができます。特徴的なのがファイルのスキーマが変わったら自動でスキーマ推論し拡張する機能（Schema Evolution)があり、また、設定するのも以下のように数行ででき、非構造化データのような様々なファイルフォーマットに対応しているのでとても便利な機能です。ただし、append onlyなので注意が必要です。
+[Auto Loader](https://docs.databricks.com/aws/ja/ingestion/cloud-object-storage/auto-loader/)はDatabricksの機能の一つで、新しいファイルがクラウドストレージに到着するとストリーミング処理できる機能です。弊社ではAWSのS3を利用しており、そこにファイルがおかれると1時間に一度のマイクロバッチが動き、前回の続きからデータを読むことができます。特徴的なのがファイルのスキーマが変わったら自動でスキーマ推論し拡張する機能（Schema Evolution）があり、また、設定するのも以下のように数行ででき、非構造化データのような様々なファイルフォーマットに対応しているのでとても便利な機能です。ただし、append onlyなので注意が必要です。
 
 ```python
 df = spark.readStream.format("cloudFiles") \
@@ -42,17 +42,13 @@ df = spark.readStream.format("cloudFiles") \
   .start()
 ```
 
-詳しくは公式ドキュメントの[Auto Loaderとは](https://docs.databricks.com/aws/ja/ingestion/cloud-object-storage/auto-loader/)を参照してください。
+Databricksのパイプラインは[Spark Declarative Pipelines（旧称Delta Live Tables）](https://docs.databricks.com/aws/en/ldp/concepts/spark-declarative-pipelines)を利用しています。watermarkなどの細かい設定なども自由にやってくれる優れもので、宣言的にSQLなどでパイプラインを簡易にかけるのが特徴的です。ただ、弊社ではPySparkで書いています笑
 
-DatabricksのパイプラインはSpark Declarative Pipelines（旧称Delta Live Tables）を利用しています。watermarkなどの細かい設定なども自由にやってくれる優れもので、宣言的にSQLなどでパイプラインを簡易にかけるのが特徴的です。ただ、弊社ではPySparkでは書いています笑
+# 遅延していたバッチ処理の中身
 
-詳しくは公式ドキュメントの[Spark Declarative Pipelines](https://docs.databricks.com/aws/en/ldp/concepts/spark-declarative-pipelines)を参照してください。
+対象のパイプラインは、SDPを利用してS3上に毎秒大量に生成されるJSONファイルを1時間ごとのマイクロバッチでAuto Loaderで取り込んでいました。
 
-# 遅かったバッチの中身
-
-対象のパイプラインは、SDPを利用してS3上に毎秒大量に生成されるJSONファイルを1時間ごとのマイクロバッチで[Auto Loader](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/)で取り込んでいました。
-
-ある日バッチの実行時間を調査したところ想定以上に時間がかかっていたので、毎時間そんなにファイルが生成されるのかーと思って確認しました。2025年7月29日 18:05に始まったランで取り込まれたのは2,698ファイルで、それに31分35秒かかっていました。
+ある日バッチの実行時間を調査したところ想定以上に時間がかかっていたので、毎時間そんなにファイルが生成されるのかーと思って確認したところ、2025年7月29日 18:05に始まったランで取り込まれたのは2,698ファイルで、それに31分35秒かかっていました。
 
 ![2025年7月29日 18:05開始のラン。ストリーミングテーブルの更新に31分35秒かかり、2,698件を取り込んでいる](/images/auto-loader-incremental-listing-out-of-order/pipeline-run.png)
 *2025年7月29日 18:05開始のラン*
@@ -62,7 +58,7 @@ DatabricksのパイプラインはSpark Declarative Pipelines（旧称Delta Live
 ![バッチの実行時間推移。最初のバッチだけ29.66分と突出して長い](/images/auto-loader-incremental-listing-out-of-order/batch-duration.png)
 *同じランのバッチ一覧。最初のバッチだけ突出して長い*
 
-これまでに溜まったS3上のファイルを、毎回すべて読み直しているのではないかと考えました。Databricksのサポートに問い合わせたところ、バッチの`durationMs`の内訳を共有していただけました。見ると、処理のほとんどがある1つのフェーズに集中していました。
+結果を見る限り、これまでに溜まったS3上のファイルをすべて読み込んでいるのではないかと考えました。Databricksのサポートに問い合わせたところ、以下の内訳を共有していただけました。見ると、処理のほとんどがある1つのフェーズに集中していました。
 
 ```
 "durationMs": {
@@ -77,24 +73,28 @@ DatabricksのパイプラインはSpark Declarative Pipelines（旧称Delta Live
 }
 ```
 
-UIで見た結果と同じく、次に読み込むべきファイルを特定する`latestOffset`のフェーズだけで約29.16分（1,749,935ms）を占めていました。クエリ自体の処理（`addBatch`など）は数秒で終わっていて、時間を食っていたのはやはりファイルを探す部分です。
+UIで見た結果と同じく、次に読み込むべきファイルを特定する`latestOffset`のフェーズだけで約29.16分（1,749,935ms）を占めていました。クエリ自体の処理（`addBatch`など）は数秒で終わっていて、時間を食っていたのはやはりファイルを探す部分でした。Auto Loaderは新規のファイルだけを対象にしていると思っていたのですが、結果を見るとすべてのファイルを読み込んでいそうだったので、引き続きサポートに問い合わせました。
 
-# ディレクトリリスティングの2つのモード
+# Auto Loaderの新規ファイル検出モードについて
 
-Auto Loaderが新規ファイルを検出する方式には2つあります。クラウドの通知サービス経由でイベント駆動的に検出する**ファイル通知モード**（`useNotifications`）と、対象ディレクトリを定期的にリストして差分を検出する**ディレクトリリスティングモード**です。
+Auto Loaderが新規ファイルを検出する方式には2つあります。クラウドの通知サービス経由でイベント駆動的に検出する**ファイル通知モード**と、対象ディレクトリを定期的にリストして差分を検出する**ディレクトリリスティングモード**です。
 
-このうちディレクトリリスティングモードは、内部でさらに2方式に分かれます。
+問い合わせた結果、このうちディレクトリリスティングモードは、内部でさらに2方式に分かれると教えていただきました。
 
 - **Incremental Listing**: 前回のチェックポイントからの差分だけを効率的に取得する
 - **バックフィル（Full Listing）**: 対象ディレクトリ全体を毎回リストする
-
-なお、Incremental Listingは現在非推奨（deprecated）で、Databricks Runtime 17.3以上ではデフォルトで無効です。公式ドキュメントでは、代わりにファイルイベントを使ったファイル通知モードが推奨されています。今回の事象は、まだデフォルトで自動判定（`auto`）が有効だった頃のものです。
 
 Incremental Listingのほうが明らかに効率的なので、Auto Loaderは可能な限りこちらを使おうとします。ただし[公式ドキュメント](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/directory-listing-mode)にはこうあります。
 
 > For files to be lexically ordered, new files that are uploaded need to have a prefix that is lexicographically greater than existing files.
 
-つまりIncremental Listingは、新しく到着するファイルのパスやファイル名が辞書順（lexical order）で既存のファイルより大きくなっている、という前提に立っています。今回のケースでは、この前提が崩れていました。対象バッチのログに、Auto Loaderが差分方式を使うかどうか判定した結果が残っていました。
+つまりIncremental Listingは、新しく到着するファイルのパスやファイル名が辞書順で既存のファイルより大きくなっている、という前提に立っています。前回リストした最後のパスより後ろだけを見れば差分がわかる、という仕組みです。
+
+なお、Incremental Listingは現在非推奨（deprecated）で、Databricks Runtime 17.3以上ではデフォルトで無効です。公式ドキュメントでは、代わりにファイルイベントを使ったファイル通知モードが推奨されています。今回の事象は、まだデフォルトで自動判定（`auto`）が有効だった頃のものです。
+
+# Incremental Listingが使われなかった理由
+
+今回のケースでは、この辞書順の前提が崩れており、バックフィルの方式が選択されていました。サポートからは、対象バッチでAuto Loaderが差分方式を使うかどうか判定した結果のログも共有していただきました。
 
 ```
 IncrementalListingUtils: Checked whether or not to use incremental listing.
@@ -112,16 +112,9 @@ autoDetectResult: 2
 | `useIncrementalListing: false` | 閾値を大きく超えているため、Incremental Listingが無効化された |
 | `autoDetectResult: 2` | 自動判定ロジックがIncrementalモードを「使用不可」と判断したことを示す内部値 |
 
-<!-- TODO: 画像 - IncrementalListingUtilsのログ出力（マスキング済み） -->
-<!-- ![IncrementalListingUtilsのログ。outOfOrderFileRatioが閾値を大きく超えている](/images/auto-loader-incremental-listing-out-of-order/incremental-listing-log.png) -->
+閾値5%に対して実際の比率は約80%でした。
 
-閾値5%に対して実際の比率は約80%でした。Auto Loaderからすれば、このディレクトリのファイルはほとんど辞書順どおりに追加されていない、差分だけを見るには信頼できないデータです。その結果`useIncrementalListing: false`、つまりIncremental Listingは使われず、自動的にバックフィルに切り替わっていました。
-
-# なぜout-of-orderなファイルが増えたか
-
-Incremental Listingは、前回リストした最後のパスより辞書順で後ろだけをリストすることで、差分を効率よく取得します。新しいファイルほどパスが辞書順で後ろに来る、append-onlyな状態を前提にした最適化です。
-
-ところが今回のデータソースでは、過去に作成済みのファイルが後から上書きされるケースがありました。上書きされたファイルは、パスは古いままで更新時刻だけが新しくなります。Auto Loaderから見ると「新しく変更されたのに、パスは前回リストした位置より前にある」ファイルです。これが大量に発生したため、out-of-orderなファイルの比率が閾値を大きく超えていました。
+out-of-orderなファイルが増えた原因は、データソース側で過去に作成済みのファイルが後から上書きされるケースがあったことです。上書きされたファイルは、パスは古いままで更新時刻だけが新しくなります。Auto Loaderから見ると「新しく変更されたのに、パスは前回リストした位置より前にある」ファイルです。こうしたファイルが大量に発生したため、Auto Loaderはこのディレクトリを差分だけを見るには信頼できないと判断し、`useIncrementalListing: false`、つまり自動的にバックフィルに切り替えていました。
 
 # バックフィルが積み上がる仕組み
 
@@ -135,12 +128,7 @@ Ignoring files older than 4 Jun 2025 09:56:05 GMT
 Ignoring files newer than 28 Jul 2025 17:11:40 GMT
 ```
 
-<!-- TODO: 画像 - Update履歴でCanceledが並んでいる画面（マスキング済み） -->
-<!-- ![バックフィルによってキャンセルされたUpdateが繰り返し発生している様子](/images/auto-loader-incremental-listing-out-of-order/update-history.png) -->
-
-このケースでは約2か月分の期間を対象に、ディレクトリ配下のファイルを毎回リストしていました。1時間に数千件のファイルが生成される構成なので、このリスティング自体に数十分かかるのも無理はありません。取り込む新規ファイルが1時間分しかなくても、それを見つけるための探索コストは、ディレクトリ全体のファイル数にほぼ比例して増えていきます。
-
-`modifiedAfter`オプションで「前日以降のファイルだけ」に絞り込んでいても、この問題は解消しません。`modifiedAfter`は更新時刻が指定時刻より後のファイルだけを取り込むフィルタです。S3のリストAPIはプレフィックスでしか絞り込めないため、リストする対象そのものは狭まりません。
+このケースでは約2か月分の期間を対象に、ディレクトリ配下のファイルを毎回リストしていました。1時間に数千件のファイルが生成される構成なので、このリスティング自体に数十分かかるのも無理はありません。取り込む新規ファイルが1時間分しかなくても、それを見つけるための探索コストは、ディレクトリ全体のファイル数にほぼ比例して増えていきます。`modifiedAfter`オプションで「前日以降のファイルだけ」に絞り込んでも、この問題は解消しません。`modifiedAfter`は更新時刻が指定時刻より後のファイルだけを取り込むフィルタで、S3のリストAPIはプレフィックスでしか絞り込めないため、リストする対象そのものは狭まらないからです。
 
 # 対応の方向性
 
