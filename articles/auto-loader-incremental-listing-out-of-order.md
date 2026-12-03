@@ -130,15 +130,20 @@ Ignoring files newer than 28 Jul 2025 17:11:40 GMT
 
 このケースでは約2か月分の期間を対象に、ディレクトリ配下のファイルを毎回すべてリストしていました。取り込みたい新規ファイルは直近1時間分だけなのに、それを見つけるために2か月分のファイル一覧を取得していたことになります。リストにかかる時間はディレクトリ内のファイル数にほぼ比例するので、ファイルが溜まるほどバッチは遅くなっていきます。
 
-それなら`modifiedAfter`オプションで「前日以降のファイルだけ」に絞ればよいのでは、と思うかもしれませんが、これも効きません。`modifiedAfter`は、リストで見つかったファイルの中から、更新時刻が指定時刻より後のものだけを取り込むフィルタです。S3のリストAPIはプレフィックス（パスの先頭部分）でしか絞り込めないため、リストする範囲そのものは2か月分のまま変わりません。
+それなら`modifiedAfter`オプションで「前日以降のファイルだけ」に絞ればよいのでは、と思うかもしれませんが、これも効きません。`modifiedAfter`は、リストで見つかったファイルの中から、更新時刻が指定時刻より後のものだけを取り込むフィルタです。S3のリストAPIはプレフィックスでしか絞り込めないため、リストする範囲そのものは2か月分のまま変わりません。
 
 # 対応の方向性
 
-ファイルパスの並び順という前提が崩れている以上、ディレクトリリスティングモードを使い続ける限り同じ問題は繰り返されます。方向性は大きく2つです。
+ファイルパスの並び順という前提が崩れている以上、ディレクトリリスティングモードを使い続ける限り同じ問題は繰り返されます。
 
-ソース側で既存ファイルを上書きせず、新しいパスに書き足す（append-only）運用に見直すか、ディレクトリリスティングに頼らない**ファイル通知モード**（[`cloudFiles.useNotifications = true`](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/file-notification-mode)）に切り替えるかです。
+方向性は大きく以下の2つです
 
-ファイル通知モードは、クラウドストレージのイベント通知（S3であればS3イベント通知とSQS）を使って新規ファイルを検出する方式です。ディレクトリ全体を舐める必要がないため、今回のようなout-of-orderの影響を受けません。
+1. ソース側で既存ファイルを上書きせず、append-onlyで新しいパスに書き足す
+2. ディレクトリリスティングに頼らない**ファイル通知モード**にきりかえる
+
+1は既存のプロダクト側の方で修正が必要で今回は2を試すことにしました。
+
+ファイル通知モードとは、クラウドストレージのイベント通知（AWSであればS3イベント通知とSQS）を使って新規ファイルを検出する方式です。ディレクトリ全体を舐める必要がないため、今回のようなout-of-orderの影響を受けません。
 
 ただし、対象のストレージに既に別用途のイベント通知が設定されている場合、Auto Loader用の通知設定と衝突することがあります。公式ドキュメントでも、1つのバケット・コンテナに対して複数のファイル通知ストリームを流す場合の回避策として、次のように案内されています。
 
@@ -146,33 +151,50 @@ Ignoring files newer than 28 Jul 2025 17:11:40 GMT
 
 ([Auto Loader file notification mode - Databricks Documentation](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/file-notification-mode)より)
 
-今回のケースでは、SNSによるファンアウトを使って既存の通知先とAuto Loader用のキューの両方に配信する構成にするなど、通知経路自体の見直しが必要になることもある、という回答にとどまりました。
+今回のケースでは、SNSによるファンアウトを使って既存の通知先とAuto Loader用のキューの両方に配信する構成にするなど、通知経路自体の見直しが必要になり、大掛かりになるため別の方法を取ることにしました。
 
-# 最終的にはパーティション分割で回避した
+# 最終的には読み込むパスを前日分に絞って回避した
 
-ソース側の運用変更もファイル通知モードへの切り替えも、今回はすぐには実現できませんでした。append-onlyな構造にするにはデータを生成している側のプロダクトの実装を変える必要があり、ファイル通知モードは別の通知設定との兼ね合いで時間がかかる見込みだったためです。
-
-そこで応急処置として、ディレクトリリスティングの対象範囲そのものを狭める方法を取りました。Auto Loaderは、読み込み対象のパスをワイルドカードではなく複数のプレフィックスを列挙する形で指定できます。日付でパーティションが切られているディレクトリ構造であれば、直近数日分のプレフィックスだけを明示的に指定することで、ディレクトリリスティングの対象ファイル数そのものを減らせます。
+最終的に暫定対応として、Auto Loaderが読み込むパスそのものを狭める方法を取りました。対象のS3バケットは`年/月/日/`の形で日付ごとにディレクトリが分かれています。そこで、バケット全体ではなく、前日（日本時間）のディレクトリだけを`load()`に渡すようにしました。リストする対象が1日分のディレクトリだけになるので、バックフィルに切り替わっても2か月分を舐めることはなくなります。
 
 ```python
 from datetime import datetime, timedelta, timezone
 
-today = datetime.now(timezone.utc)
-days_to_scan = 3
-prefixes = [
-    (today - timedelta(days=i)).strftime("%Y/%m/%d")
-    for i in range(days_to_scan)
-]
-path_glob = "{" + ",".join(prefixes) + "}"
+import dlt
+from pyspark.sql.functions import col, current_timestamp
 
-df = (
-    spark.readStream.format("cloudFiles")
-    .option("cloudFiles.format", "json")
-    .load(f"s3://<bucket>/<prefix>/{path_glob}/")
+JST = timezone(timedelta(hours=9))
+yesterday_jst = datetime.now(JST) - timedelta(days=1)
+
+# 前日の日付ディレクトリだけを読み込み対象にする（例: s3://<bucket>/2025/7/29/）
+source_path = (
+    f"s3://<bucket>/{yesterday_jst.year}/{yesterday_jst.month}/{yesterday_jst.day}/"
 )
+
+
+@dlt.table(name="raw_logs")
+def raw_logs():
+    return (
+        spark.readStream.format("cloudFiles")
+        .option("cloudFiles.format", "json")
+        # ディレクトリリスティングモードのまま使う
+        .option("cloudFiles.useNotifications", "false")
+        .option("pathGlobFilter", "*.json")
+        .option("cloudFiles.schemaLocation", "<schema-location>")
+        .option("cloudFiles.schemaEvolutionMode", "addNewColumns")
+        .option("cloudFiles.inferColumnTypes", "true")
+        .load(source_path)
+        .withColumn("_metadata_load_timestamp", current_timestamp())
+        .withColumn("metadata_file_path", col("_metadata.file_path"))
+    )
 ```
 
-これはout-of-orderなファイルが発生する根本原因を解決するものではありません。あくまで、バックフィルが走る対象ディレクトリ自体を小さく保つことで、1回あたりのリスティングコストを抑える応急処置です。恒久対応としては、引き続きファイル通知モードへの切り替えを検討しています。
+ポイントは2つです。
+
+- 読み込むパスは、パイプラインが起動するたびにその時点の前日の日付で組み立てます。1時間ごとのランでは、毎回1日分のディレクトリだけがリストの対象になります。
+- 月と日はゼロ埋めしていません（`2025/07/29/`ではなく`2025/7/29/`）。ソース側のディレクトリ名に合わせているためです。
+
+これはout-of-orderなファイルが発生する根本原因を解決するものではありません。リストする範囲を1日分に保つことで、1回あたりのリスティングコストを抑える暫定対応です。恒久対応としては、引き続きファイル通知モードへの切り替えを検討しています。
 
 # まとめ
 
