@@ -1,5 +1,5 @@
 ---
-title: "Databricks Auto Loaderの取り込みが想定より遅かったので原因を調べてみた"
+title: "30分かかるバッチ、データ処理はたった数秒だった。Databricks Auto Loaderの遅延を追いかけた話"
 emoji: "🐌"
 type: "tech"
 topics: ["Databricks", "DeltaLake", "Spark", "AWS", "データエンジニアリング"]
