@@ -46,10 +46,6 @@ https://docs.databricks.com/aws/ja/ingestion/cloud-object-storage/auto-loader/
 
 Databricksのパイプラインは[Spark Declarative Pipelines（旧称Delta Live Tables）](https://docs.databricks.com/aws/en/ldp/concepts/spark-declarative-pipelines)を利用しています。watermarkなどの細かい設定なども自由にやってくれる優れもので、宣言的にSQLなどでパイプラインを簡易にかけるのが特徴的です。ただ、弊社ではPySparkで書いています笑
 
-旧称のDelta Live Tablesからの名称変更の経緯は、こちらにまとまっています。
-
-https://docs.databricks.com/aws/en/ldp/where-is-dlt
-
 # 遅延していたバッチ処理の中身
 
 対象のパイプラインは、SDPを利用してS3上に毎秒大量に生成されるJSONファイルを1時間ごとのマイクロバッチでAuto Loaderで取り込んでいました。
