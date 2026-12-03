@@ -88,9 +88,9 @@ Incremental Listingのほうが明らかに効率的なので、Auto Loaderは�
 
 > For files to be lexically ordered, new files that are uploaded need to have a prefix that is lexicographically greater than existing files.
 
-つまりIncremental Listingは、新しく到着するファイルのパスやファイル名が辞書順で既存のファイルより大きくなっている、という前提に立っています。前回リストした最後のパスより後ろだけを見れば差分がわかる、という仕組みです。
+つまりIncremental Listingは、新しく到着するファイルのパスやファイル名が辞書順で既存のファイルより大きくなっている、という前提で、前回リストした最後のパスより後ろだけを見れば差分がわかる、という仕組みです。
 
-なお、Incremental Listingは現在非推奨（deprecated）で、Databricks Runtime 17.3以上ではデフォルトで無効です。公式ドキュメントでは、代わりにファイルイベントを使ったファイル通知モードが推奨されています。今回の事象は、まだデフォルトで自動判定（`auto`）が有効だった頃のものです。
+なお、Incremental Listingは現在非推奨で、Databricks Runtime 17.3以上ではデフォルトで無効です。公式ドキュメントでは、代わりにファイルイベントを使ったファイル通知モードが推奨されています。
 
 # Incremental Listingが使われなかった理由
 
@@ -118,7 +118,7 @@ out-of-orderなファイルが増えた原因は、データソース側で過�
 
 # バックフィルが積み上がる仕組み
 
-Incremental Listingが使えないと判断されると、Auto Loaderはチェックポイントの範囲に対してディレクトリ全体を舐める、バックフィルに切り替わります。これが前のセクションで見た`useIncrementalListing: false`の結果です。
+Incremental Listingが使えないと判断されると、Auto Loaderはチェックポイントの範囲に対してディレクトリ全体を舐める、バックフィルに切り替わります。
 
 該当バッチのログでは、実際に広い時間範囲を対象にディレクトリ全体がリストされていました。
 
