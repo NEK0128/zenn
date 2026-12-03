@@ -25,9 +25,9 @@ publication_name: "ivry"
 
 # TL;DR
 
-- Auto Loaderのディレクトリリスティングモードには、差分のみを見る**Incremental Listing**と、対象ディレクトリ全体を舐める**バックフィル**の2種類がある。
-- Incremental Listingを使うには、新しいファイルのパスが既存ファイルより辞書順で後ろに来る（append-only）必要がある。既存ファイルの上書きなどでこの前提が崩れると、自動的にバックフィルへ切り替わる。
-- バックフィルに切り替わると、取り込むファイルが少なくても、ディレクトリ全体のリスティングに時間がかかり、バッチ全体の実行時間を押し上げる。
+- Auto Loaderのディレクトリリスティングモードには、差分だけを見る**Incremental Listing**と、対象ディレクトリ全体を舐める**バックフィル**の2種類がある。
+- Incremental Listingは、新しいファイルのパスが既存ファイルより辞書順で後ろに来る（append-only）ことが前提。既存ファイルの上書きなどでこの前提が崩れると、自動的にバックフィルへ切り替わり、取り込むファイルが少なくてもリスティングだけで30分近くかかっていた。
+- 暫定対応として、読み込むパスを前日の日付ディレクトリに絞ってリストの対象を小さくした。恒久対応はファイル通知モードへの切り替え。
 
 # Auto Loaderとパイプラインについて
 
@@ -42,7 +42,13 @@ df = spark.readStream.format("cloudFiles") \
   .start()
 ```
 
+https://docs.databricks.com/aws/ja/ingestion/cloud-object-storage/auto-loader/
+
 Databricksのパイプラインは[Spark Declarative Pipelines（旧称Delta Live Tables）](https://docs.databricks.com/aws/en/ldp/concepts/spark-declarative-pipelines)を利用しています。watermarkなどの細かい設定なども自由にやってくれる優れもので、宣言的にSQLなどでパイプラインを簡易にかけるのが特徴的です。ただ、弊社ではPySparkで書いています笑
+
+旧称のDelta Live Tablesからの名称変更の経緯は、こちらにまとまっています。
+
+https://docs.databricks.com/aws/en/ldp/where-is-dlt
 
 # 遅延していたバッチ処理の中身
 
@@ -75,9 +81,15 @@ Databricksのパイプラインは[Spark Declarative Pipelines（旧称Delta Liv
 
 UIで見た結果と同じく、次に読み込むべきファイルを特定する`latestOffset`のフェーズだけで約29.16分（1,749,935ms）を占めていました。クエリ自体の処理（`addBatch`など）は数秒で終わっていて、時間を食っていたのはやはりファイルを探す部分でした。Auto Loaderは新規のファイルだけを対象にしていると思っていたのですが、結果を見るとすべてのファイルを読み込んでいそうだったので、引き続きサポートに問い合わせました。
 
+なお、この`durationMs`はストリームがバッチごとに出す進捗レポートの一部です。本番運用でストリームの進捗を受け取る方法やコストの考え方は、公式ドキュメントにまとまっています。
+
+https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/production
+
 # Auto Loaderの新規ファイル検出モードについて
 
 Auto Loaderが新規ファイルを検出する方式には2つあります。クラウドの通知サービス経由でイベント駆動的に検出する**ファイル通知モード**と、対象ディレクトリを定期的にリストして差分を検出する**ディレクトリリスティングモード**です。
+
+https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/file-detection-modes
 
 問い合わせた結果、このうちディレクトリリスティングモードは、内部でさらに2方式に分かれると教えていただきました。
 
@@ -91,6 +103,8 @@ Incremental Listingのほうが明らかに効率的なので、Auto Loaderは�
 つまりIncremental Listingは、新しく到着するファイルのパスやファイル名が辞書順で既存のファイルより大きくなっている、という前提で、前回リストした最後のパスより後ろだけを見れば差分がわかる、という仕組みです。
 
 なお、Incremental Listingは現在非推奨で、Databricks Runtime 17.3以上ではデフォルトで無効です。公式ドキュメントでは、代わりにファイルイベントを使ったファイル通知モードが推奨されています。
+
+https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/directory-listing-mode
 
 # Incremental Listingが使われなかった理由
 
@@ -136,14 +150,16 @@ Ignoring files newer than 28 Jul 2025 17:11:40 GMT
 
 ファイルパスの並び順という前提が崩れている以上、ディレクトリリスティングモードを使い続ける限り同じ問題は繰り返されます。
 
-方向性は大きく以下の2つです
+方向性は大きく以下の2つです。
 
 1. ソース側で既存ファイルを上書きせず、append-onlyで新しいパスに書き足す
-2. ディレクトリリスティングに頼らない**ファイル通知モード**にきりかえる
+2. ディレクトリリスティングに頼らない**ファイル通知モード**に切り替える
 
-1は既存のプロダクト側の方で修正が必要で今回は2を試すことにしました。
+1はデータを生成しているプロダクト側の修正が必要になるため、今回は2を検討しました。
 
 ファイル通知モードとは、クラウドストレージのイベント通知（AWSであればS3イベント通知とSQS）を使って新規ファイルを検出する方式です。ディレクトリ全体を舐める必要がないため、今回のようなout-of-orderの影響を受けません。
+
+https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/file-notification-mode
 
 ただし、対象のストレージに既に別用途のイベント通知が設定されている場合、Auto Loader用の通知設定と衝突することがあります。公式ドキュメントでも、1つのバケット・コンテナに対して複数のファイル通知ストリームを流す場合の回避策として、次のように案内されています。
 
@@ -155,7 +171,7 @@ Ignoring files newer than 28 Jul 2025 17:11:40 GMT
 
 # 最終的には読み込むパスを前日分に絞って回避した
 
-最終的に暫定対応として、Auto Loaderが読み込むパスそのものを狭める方法を取りました。対象のS3バケットは`年/月/日/`の形で日付ごとにディレクトリが分かれています。そこで、バケット全体ではなく、前日（日本時間）のディレクトリだけを`load()`に渡すようにしました。リストする対象が1日分のディレクトリだけになるので、バックフィルに切り替わっても2か月分を舐めることはなくなります。
+最終的に暫定対応として、Auto Loaderが読み込むパスそのものを狭める方法を取りました。対象のS3バケットは`年/月/日/`の形で日付ごとにディレクトリが分かれています。そこで、バケット全体ではなく、前日のディレクトリだけを`load()`に渡すようにしました。リストする対象が1日分のディレクトリだけになるので、バックフィルに切り替わっても2か月分を舐めることはなくなります。
 
 ```python
 from datetime import datetime, timedelta, timezone
@@ -177,35 +193,17 @@ def raw_logs():
     return (
         spark.readStream.format("cloudFiles")
         .option("cloudFiles.format", "json")
-        # ディレクトリリスティングモードのまま使う
-        .option("cloudFiles.useNotifications", "false")
         .option("pathGlobFilter", "*.json")
-        .option("cloudFiles.schemaLocation", "<schema-location>")
-        .option("cloudFiles.schemaEvolutionMode", "addNewColumns")
-        .option("cloudFiles.inferColumnTypes", "true")
         .load(source_path)
-        .withColumn("_metadata_load_timestamp", current_timestamp())
-        .withColumn("metadata_file_path", col("_metadata.file_path"))
     )
 ```
 
-ポイントは2つです。
-
-- 読み込むパスは、パイプラインが起動するたびにその時点の前日の日付で組み立てます。1時間ごとのランでは、毎回1日分のディレクトリだけがリストの対象になります。
-- 月と日はゼロ埋めしていません（`2025/07/29/`ではなく`2025/7/29/`）。ソース側のディレクトリ名に合わせているためです。
-
-これはout-of-orderなファイルが発生する根本原因を解決するものではありません。リストする範囲を1日分に保つことで、1回あたりのリスティングコストを抑える暫定対応です。恒久対応としては、引き続きファイル通知モードへの切り替えを検討しています。
+ただし、out-of-orderなファイルが発生する根本原因を解決するものではないため、恒久対応としては、引き続きファイル通知モードへの切り替えを検討しています。
 
 # まとめ
 
-Auto Loaderのディレクトリリスティングモードは、ファイルの更新時刻がほぼ新着順であることを前提に、Incremental Listingで効率的に差分を検出します。更新時刻の並びが崩れているファイルが一定比率を超えると、Incremental Listingは自動的に無効化され、ディレクトリ全体を舐めるバックフィルに切り替わります。新規ファイルが少数でも、ディレクトリ内の総ファイル数に応じてリスティング自体に時間がかかり、バッチの実行時間を押し上げるのはこのためです。
+Auto Loaderのディレクトリリスティングモードは、新しいファイルのパスが辞書順で後ろに来ることを前提に、Incremental Listingで効率よく差分を検出します。既存ファイルの上書きなどで並び順の崩れたファイルが一定比率を超えると、Incremental Listingは自動的に無効化され、ディレクトリ全体を舐めるバックフィルに切り替わります。取り込むファイルが少なくても、ディレクトリ内の総ファイル数に応じてリスティングに時間がかかり、バッチの実行時間を押し上げていたのはこのためでした。
 
-ストリーミングパイプラインの実行時間のうち、クエリ自体ではなくファイルを探すフェーズが大半を占めているときは、`latestOffset`の所要時間と、Auto LoaderのSparkログに出る`IncrementalListingUtils`の判定結果を確認してみると、原因の切り分けに役立ちます。
+今回は読み込むパスを前日の日付ディレクトリに絞ることで、リストの対象を1日分に抑えて回避しました。根本的には、ファイル通知モードへの切り替えが必要です。
 
-# 参考リンク
-
-- [Configure Auto Loader for production workloads - Databricks Documentation](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/production)
-- [Auto Loader file detection modes - Databricks Documentation](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/file-detection-modes)
-- [Configure Auto Loader streams in directory listing mode - Databricks Documentation](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/directory-listing-mode)
-- [Auto Loader file notification mode - Databricks Documentation](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/file-notification-mode)
-- [Where is DLT? - Databricks Documentation](https://docs.databricks.com/aws/en/ldp/where-is-dlt)
+ストリーミングパイプラインの実行時間のうち、クエリ自体ではなくファイルを探すフェーズが大半を占めているときは、`latestOffset`の所要時間を見てみてください。あわせて、Auto LoaderのSparkログに出る`IncrementalListingUtils`の判定結果を確認すると、原因の切り分けに役立ちます。
