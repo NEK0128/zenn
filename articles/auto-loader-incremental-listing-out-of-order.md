@@ -9,15 +9,18 @@ publication_name: "ivry"
 
 こんにちは、IVRyでデータエンジニアとして働いている松田健司（[@ken_3ba](https://x.com/ken_3ba)）です。
 
-<!-- TODO: ビリヤードの近況小話をここに入れる -->
+実はビリヤードを題材にした映画があり、1986年に「ハスラー2」というタイトルで上映されました。主演はポール・ニューマンとトム・クルーズで若い頃のトム・クルーズがイケイケな感じがとても面白いのでぜひ見てみてください。ちなみに、「ハスラー」という言葉は、ビリヤードでわざと下手なふりして大金がかかった時に本気出して金を巻き上げる詐欺師的な言葉なので気をつけてくださいね。
+
+![映画「ハスラー2」の日本版ポスター](/images/auto-loader-incremental-listing-out-of-order/the-color-of-money.jpeg =300x)
+*映画「ハスラー2」（原題: The Color of Money、1986年）の日本版ポスター*
 
 ビリヤードの小話はここまでにして、今回はDatabricksのAuto Loaderについてお話しします。
 
 弊社では、AWSのS3上のJSONファイルをDatabricksのAuto Loaderで取り込むストリーミングパイプラインを運用しています。あるとき、このパイプラインの実行時間が想定より長く、コストも膨らんでいることに気づきました。
 
-差分更新自体はできていて、実際に新しく取り込まれるファイル数もわずかです。それなのにバッチのたびに想定より時間がかかっていて、最初は何が原因なのか見当がつきませんでした。
+差分更新自体はできていて、実際に新しく取り込まれるファイル数もわずかにも関わらず、想定より時間がかかっていました。最初は何が原因なのか見当がつきませんでしたが、Databricksサポートに問い合わせて原因を調査したところ、無事にわかり解決しました。
 
-今回は、Auto Loaderの取り込みが遅くなっていた要因調査と解決策を、実際の事例とともに整理します。
+今回は、Auto Loaderの取り込みが遅くなっていた要因調査と解決策を、実際の事例とともに紹介します。
 
 
 # TL;DR
@@ -26,18 +29,43 @@ publication_name: "ivry"
 - Incremental Listingを使うには、ファイルの更新時刻がおおむね新着順（append-only）に並んでいる必要がある。この前提が崩れると自動的にバックフィルへ切り替わる。
 - バックフィルに切り替わると、取り込むファイルが数件でも、ディレクトリ全体のリスティングに時間がかかり、バッチ全体の実行時間を押し上げる。
 
+# Auto Loaderとパイプラインについて
+
+Auto LoaderはDatabricksの機能の一つで、新しいファイルがクラウドストレージに到着するとストリーミング処理できる機能です。弊社ではAWSのS3を利用しており、そこにファイルがおかれると1時間に一度のマイクロバッチが動き、前回の続きからデータを読むことができます。特徴的なのがファイルのスキーマが変わったら自動でスキーマ推論し拡張する機能（Schema Evolution)があり、また、設定するのも以下のように数行ででき、非構造化データのような様々なファイルフォーマットに対応しているのでとても便利な機能です。ただし、append onlyなので注意が必要です。
+
+```python
+df = spark.readStream.format("cloudFiles") \
+  .option("cloudFiles.format", "json") \
+  .load("/Volumes/catalog_name/schema_name/volume_name/path") \
+  .writeStream \
+  .option("checkpointLocation", "<path-to-checkpoint>") \
+  .start()
+```
+
+詳しくは公式ドキュメントの[Auto Loaderとは](https://docs.databricks.com/aws/ja/ingestion/cloud-object-storage/auto-loader/)を参照してください。
+
+DatabricksのパイプラインはSpark Declarative Pipelines（旧称Delta Live Tables）を利用しています。watermarkなどの細かい設定なども自由にやってくれる優れもので、宣言的にSQLなどでパイプラインを簡易にかけるのが特徴的です。ただ、弊社ではPySparkでは書いています笑
+
+詳しくは公式ドキュメントの[Spark Declarative Pipelines](https://docs.databricks.com/aws/en/ldp/concepts/spark-declarative-pipelines)を参照してください。
+
 # 遅かったバッチの中身
 
-対象のパイプラインは、Spark Declarative Pipelines（旧称Delta Live Tables）のストリーミングテーブルとして実装していて、S3上に日次で大量に生成されるJSONファイルを[Auto Loader](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/)で取り込んでいました。
+対象のパイプラインは、SDPを利用してS3上に毎秒大量に生成されるJSONファイルを1時間ごとのマイクロバッチで[Auto Loader](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/)で取り込んでいました。
 
-Auto Loaderは、クラウドストレージに新しく到着したファイルを、追加の設定なしに段階的かつ効率的に取り込む仕組みです。`cloudFiles`というデータソースを通じて、対象ディレクトリに置かれた新規ファイルを自動的に検出し、ストリーミングで処理できます。
+ある日バッチの実行時間を調査したところ想定以上に時間がかかっていたので、毎時間そんなにファイルが生成されるのかーと思って確認しました。2025年7月29日 18:05に始まったランで取り込まれたのは2,698ファイルで、それに31分35秒かかっていました。
 
-ある日のバッチの実行ログを見ると、取り込んだのはわずか48ファイルでした。それなのにバッチ全体の処理時間は約29分かかっていました。
+![2025年7月29日 18:05開始のラン。ストリーミングテーブルの更新に31分35秒かかり、2,698件を取り込んでいる](/images/auto-loader-incremental-listing-out-of-order/pipeline-run.png)
+*2025年7月29日 18:05開始のラン（パイプライン名・テーブル名はマスク済み）*
 
 ```
 "batchDuration": 1757089,
 "numInputRows": 48
 ```
+
+そして、ジョブの実行をみたところ最初のバッチ（18:06:18開始）だけで29.66分かかっており、データを処理する後続のバッチは十数秒〜2分弱で完了していました。
+
+![バッチの実行時間推移。最初のバッチだけ29.66分と突出して長い](/images/auto-loader-incremental-listing-out-of-order/batch-duration.png)
+*同じランのバッチ一覧。最初のバッチだけ突出して長い*
 
 `durationMs`の内訳を見ると、処理のほとんどがある1つのフェーズに集中していました。
 
@@ -55,9 +83,6 @@ Auto Loaderは、クラウドストレージに新しく到着したファイル
 ```
 
 `latestOffset`、つまり次に読み込むべきファイルを特定するフェーズだけで約29.16分(1,749,935ms)を占めていました。クエリ自体の処理（`addBatch`など）は数秒で終わっており、時間を食っていたのは明らかにファイルを探す部分です。
-
-<!-- TODO: 画像 - バッチごとの実行時間を示すグラフ（マスキング済み） -->
-<!-- ![バッチの実行時間推移。初回バッチだけ突出して長い](/images/auto-loader-incremental-listing-out-of-order/batch-duration.png) -->
 
 最初はパーティション設計を疑ったり、取り込み対象にたまたま大きなバイナリファイルが混ざっているのではと考えたりしましたが、どれも該当しなかったです。最終的にAuto LoaderのSparkログを読み込んだり、Databricksのサポートに問い合わせて、ようやく原因にたどり着きました。
 
