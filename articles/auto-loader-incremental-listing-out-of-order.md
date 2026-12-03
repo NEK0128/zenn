@@ -1,5 +1,5 @@
 ---
-title: "Auto LoaderのIncremental Listingが効かない理由 —— out-of-orderなファイルとバックフィルの関係"
+title: "Databricks Auto Loaderの取り込みが想定より遅かったので原因を調べてみた"
 emoji: "🐌"
 type: "tech"
 topics: ["Databricks", "DeltaLake", "Spark", "AWS", "データエンジニアリング"]
