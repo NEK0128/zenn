@@ -3,7 +3,7 @@ title: "30分かかるバッチ、実はデータ処理はたった数秒だっ�
 emoji: "🐌"
 type: "tech"
 topics: ["Databricks", "DeltaLake", "Spark", "AWS", "データエンジニアリング"]
-published: false
+published: true
 publication_name: "ivry"
 ---
 
