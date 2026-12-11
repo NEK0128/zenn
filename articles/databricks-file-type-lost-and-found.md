@@ -333,7 +333,8 @@ concat(
 
 Genieの指示には、`photo`列は使わず、`photo_url`を「写真を開く」というリンクにして回答に含めるよう書きました。これで「うちわの写真があるか見て」と聞くと、回答のリンクから別タブでうちわの写真を確認できるようになりました。
 
-<!-- TODO: スクショ「Genieの回答にある『写真を開く』リンクから、Catalog Explorerでうちわの写真がプレビューされる」を images/databricks-file-type-lost-and-found/ に置いて差し込む -->
+![Genieが「うちわの忘れ物：1件ヒット」と回答し、品目・色・ブランド・説明の下に「写真を開く」リンクを表示している](/images/databricks-file-type-lost-and-found/genie-photo-link.png)
+*Genieの回答。末尾の「写真を開く」から写真を確認できる*
 
 :::message alert
 `filePreviewPath`は公式ドキュメントに記載のないUIのURL形式です。仕様変更で動かなくなる可能性があります。また、リンク先はFILE MANAGEDのコピーではなく原本のボリュームなので、開けるかどうかはボリュームの権限だけで決まります。テーブル側の行フィルタは効かない点に注意してください。
