@@ -136,7 +136,7 @@ from list_files('/Volumes/main/lost_and_found/photos/');
 
 ## FILE MANAGEDの台帳テーブルを作る
 
-次に、写真をFILE MANAGEDの列で持つ台帳テーブルを作ります。FileSpaceはテーブルプロパティ`databricks.filespace-preview`で指定します。
+次に、写真をFILE MANAGEDの列で持つ台帳テーブルを作ります。FILE MANAGEDの列を使うときは、ファイルのコピー先になるボリューム（FileSpace）をテーブルプロパティ`databricks.filespace-preview`で指定する必要があります。
 
 ```sql
 create or replace table main.lost_and_found.lost_items (
