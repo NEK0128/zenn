@@ -160,7 +160,9 @@ from list_files('/Volumes/main/lost_and_found/photos/');
 
 これだけで、写真がテーブルに入りました。SQLだけで完結するのは手軽です。
 
-INSERTすると、ファイルはFileSpaceに**UUIDの名前・拡張子なし**でコピーされ、`size`と`checksum`（ETAG）が埋まります。逆に言うと、元のファイル名はFILEの値からは消えます。あとで原本をたどれるよう、元のファイル名は`source_file_name`列に別で持たせました。
+INSERTすると、写真はFileSpaceにコピーされます。コピー後のファイル名はUUIDになり、拡張子も付きません。このとき`size`と`checksum`（ETAG）にも値が入ります。
+
+そのため、FILE型の値からは元のファイル名（`uchiwa.jpg`など）が分からなくなります。あとで元の写真をたどれるように、元のファイル名を`source_file_name`列に別に持たせました。
 
 ```sql
 select item_id, source_file_name, photo.uri, photo.size, photo.content_type, photo.checksum
