@@ -294,15 +294,11 @@ where category like '%財布%';
 
 ただ、最初からプレビューできたわけではありません。FILE MANAGEDのテーブルをそのままSELECTすると、`photo`列はJSONの文字列として表示され、リンクになりませんでした。
 
-型を調べると、FILE MANAGEDは内部の型名が`blob`になっていました。`SHOW CREATE TABLE`でも`photo BLOB`と表示されます。一方、FILE EXTERNALの型名は`file external`で、こちらはSQLエディタでリンクになります。
+型を調べると、FILE MANAGEDの列は型名が`blob`になっていました（`SHOW CREATE TABLE`でも`photo BLOB`）。SQLエディタは`blob`をFILE型だと判断できず、中身をJSONの文字列のまま表示します。FILE EXTERNALの列は型名が`file external`なので、問題なくリンクになります。
 
-| photo列 | 型名 | SQLエディタの表示 |
-| -- | -- | -- |
-| FILE MANAGEDをそのまま | blob | JSONの文字列 |
-| FILE EXTERNAL | file external | リンク。クリックでプレビュー |
-| FILE MANAGEDをFILEにCAST | file | リンク。クリックでプレビュー |
+そこで、先ほどのビューでは`named_struct`でメタデータを詰め直し、`as file`でFILE型にCASTしています。作り直しているのは参照だけで、ファイル自体はFileSpaceに置いたままです。
 
-そこで、先ほどのビューのようにメタデータを保ったまま`cast(named_struct(...) as file)`でFILEに戻しました。`to_file(photo.uri)`でもFILE型にはなります。ただしFileSpaceのファイルには拡張子が無いため、`content_type`が`application/octet-stream`になり、画像として扱われません。CASTなら`image/jpeg`が残ります。
+`to_file(photo.uri)`でもFILE型にはなりますが、`content_type`はパスの拡張子から推測されます。FileSpaceのファイルには拡張子が無いので、`application/octet-stream`になってしまいます。CASTなら元の`image/jpeg`が残ります。
 
 ## Genieで自然言語検索する
 
