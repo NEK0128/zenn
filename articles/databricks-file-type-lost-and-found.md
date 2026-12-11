@@ -283,7 +283,11 @@ where category like '%うちわ%';
 
 うちわの行が返ってきます。結果の`photo`列はリンクになっていて、クリックするとSQLエディタのプレビューペインに写真が表示されます。
 
-<!-- TODO: スクショ「SQLエディタでphoto列のリンクをクリックすると写真がプレビューされる」を images/databricks-file-type-lost-and-found/ に置いて差し込む -->
+![SQLエディタの結果で、photo列がFileSpaceのパスへのリンクとして表示されている](/images/databricks-file-type-lost-and-found/sql-result.png)
+*`photo`列はリンクとして表示される*
+
+![リンクをクリックすると、SQLエディタのプレビューペインにうちわの写真が表示される](/images/databricks-file-type-lost-and-found/sql-preview.png)
+*リンクをクリックすると、プレビューペインに写真が表示される*
 
 ## FILE MANAGEDのプレビュー問題
 
